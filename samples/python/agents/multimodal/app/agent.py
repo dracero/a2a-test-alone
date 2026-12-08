@@ -56,7 +56,7 @@ from api_key_rotator import google_key_rotator, create_google_llm, invoke_with_r
 
 # ==================== CONFIGURACIÓN ====================
 
-MODEL_NAME = "gemini-3.5-flash"
+MODEL_NAME = os.getenv("GOOGLE_MODEL", "gemini-3.6-flash").strip() or "gemini-3.6-flash"
 
 class SemanticMemory:
     """Memoria conversacional con historial de chat real."""
@@ -198,7 +198,7 @@ class PhysicsMultimodalAgent:
         from langchain_google_genai import ChatGoogleGenerativeAI
         # Using Google Gemini as the LLM (con key rotativa)
         self.llm = create_google_llm(
-            model="gemini-3.5-flash",
+            model=MODEL_NAME,
             temperature=0.3,
             max_output_tokens=8192
         )

@@ -132,6 +132,7 @@ def generate_gemini_review(gemini_keys: Any, rules_text: str, diff_text: str) ->
     for idx, key in enumerate(keys_list):
         masked_key = f"...{key[-4:]}" if len(key) >= 4 else "key"
         try:
+            target_model = os.getenv("GOOGLE_MODEL", "gemini-3.6-flash").strip() or "gemini-3.6-flash"
             if NEW_GENAI_SDK:
                 client = genai.Client(api_key=key)
                 config = types.GenerateContentConfig(
@@ -139,7 +140,7 @@ def generate_gemini_review(gemini_keys: Any, rules_text: str, diff_text: str) ->
                     temperature=0.2,
                 )
                 response = client.models.generate_content(
-                    model="gemini-3.5-flash",
+                    model=target_model,
                     contents=prompt_content,
                     config=config,
                 )
@@ -147,7 +148,7 @@ def generate_gemini_review(gemini_keys: Any, rules_text: str, diff_text: str) ->
             else:
                 legacy_genai.configure(api_key=key)
                 model = legacy_genai.GenerativeModel(
-                    model_name="gemini-3.5-flash",
+                    model_name=target_model,
                     system_instruction=system_instruction,
                 )
                 response = model.generate_content(

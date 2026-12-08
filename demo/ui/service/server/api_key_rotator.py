@@ -194,16 +194,18 @@ class GoogleApiKeyRotator:
             print(f"🔄 Estrategia de selección cambiada a: {strategy.__class__.__name__}")
 
     def load_keys(self):
-        """Carga las API keys desde las variables de entorno."""
-        raw = os.getenv(self._env_var, "")
-        if raw:
-            self._keys = [k.strip() for k in raw.split(",") if k.strip()]
+        """Carga las API keys desde las variables de entorno (soporta múltiples keys separadas por coma)."""
+        loaded_keys: list[str] = []
+        for var_name in (self._env_var, self._fallback_var):
+            raw = os.getenv(var_name, "")
+            if raw:
+                for k in raw.split(","):
+                    clean_k = k.strip()
+                    if clean_k and clean_k not in loaded_keys:
+                        loaded_keys.append(clean_k)
 
-        fallback = os.getenv(self._fallback_var, "").strip()
-        if fallback and fallback not in self._keys:
-            self._keys.append(fallback)
-
-        if self._keys:
+        if loaded_keys:
+            self._keys = loaded_keys
             self._loaded = True
             print(
                 f"🔑 GoogleApiKeyRotator: {len(self._keys)} key(s) cargadas "
@@ -275,8 +277,13 @@ class GoogleApiKeyRotator:
 google_key_rotator = GoogleApiKeyRotator()
 
 
+def get_default_google_model() -> str:
+    """Retorna el modelo Gemini configurado en GOOGLE_MODEL (default: gemini-3.6-flash)."""
+    return os.getenv("GOOGLE_MODEL", "gemini-3.6-flash").strip() or "gemini-3.6-flash"
+
+
 def create_google_llm(
-    model: str = "gemini-3.5-flash",
+    model: Optional[str] = None,
     temperature: float = 0.3,
     max_output_tokens: int = 8192,
     rotator: Optional[GoogleApiKeyRotator] = None,
@@ -284,13 +291,14 @@ def create_google_llm(
     """Crea un ChatGoogleGenerativeAI con la siguiente key disponible."""
     from langchain_google_genai import ChatGoogleGenerativeAI
 
-    if "2.5" in model:
-        model = "gemini-3.5-flash"
+    resolved_model = (model or "").strip() or get_default_google_model()
+    if "2.5" in resolved_model:
+        resolved_model = get_default_google_model()
     if rotator is None:
         rotator = google_key_rotator
     key = rotator.get_key()
     return ChatGoogleGenerativeAI(
-        model=model,
+        model=resolved_model,
         temperature=temperature,
         max_output_tokens=max_output_tokens,
         max_tokens=max_output_tokens,
@@ -317,9 +325,9 @@ def _is_quota_error(exc: Exception) -> bool:
 
 def _rebuild_llm(llm: Any, new_key: str, model_override: Optional[str] = None):
     """Re-crea un ChatGoogleGenerativeAI con una nueva key reutilizando create_google_llm."""
-    model = model_override or getattr(llm, "model_name", None) or getattr(llm, "model", "gemini-3.5-flash")
+    model = model_override or getattr(llm, "model_name", None) or getattr(llm, "model", None) or get_default_google_model()
     if "2.5" in model:
-        model = "gemini-3.5-flash"
+        model = get_default_google_model()
     temperature = getattr(llm, "temperature", 0.3)
     max_output = getattr(llm, "max_output_tokens", 8192)
     from langchain_google_genai import ChatGoogleGenerativeAI
@@ -405,7 +413,7 @@ def invoke_with_retry(llm: Any, messages: Any, *, rotator: Optional[GoogleApiKey
                     litellm.api_key = new_key
                 except Exception:
                     pass
-            llm = _rebuild_llm(llm, new_key, model_override="gemini-3.5-flash")
+            llm = _rebuild_llm(llm, new_key, model_override=get_default_google_model())
             current_key = new_key
 
             wait = 0.2 if is_different_key else min(1.5 * (1.5 ** attempt), 8.0)
@@ -416,7 +424,7 @@ def invoke_with_retry(llm: Any, messages: Any, *, rotator: Optional[GoogleApiKey
 
 
 async def ainvoke_with_retry(llm: Any, messages: Any, *, rotator: Optional[GoogleApiKeyRotator] = None, max_retries: int = 0, base_wait: float = 0.2):
-    """Versión async de invoke_with_retry con conmutación ágil sobre gemini-3.5-flash."""
+    """Versión async de invoke_with_retry con conmutación ágil usando GOOGLE_MODEL."""
     import asyncio
     if rotator is None:
         rotator = google_key_rotator
@@ -456,7 +464,7 @@ async def ainvoke_with_retry(llm: Any, messages: Any, *, rotator: Optional[Googl
                     litellm.api_key = new_key
                 except Exception:
                     pass
-            llm = _rebuild_llm(llm, new_key, model_override="gemini-3.5-flash")
+            llm = _rebuild_llm(llm, new_key, model_override=get_default_google_model())
             current_key = new_key
 
             wait = 0.2 if is_different_key else min(1.5 * (1.5 ** attempt), 8.0)

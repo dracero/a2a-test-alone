@@ -437,7 +437,8 @@ def main():
         print("❌ Neither GOOGLE_API_KEY nor GROQ_API_KEY is set. Please set it in .env or environment.")
         sys.exit(1)
 
-    model_name = args.model or ("gemini/gemini-3.5-flash" if google_key else "llama-3.3-70b-versatile")
+    default_google_model = os.getenv("GOOGLE_MODEL", "gemini-3.6-flash").strip() or "gemini-3.6-flash"
+    model_name = args.model or (f"gemini/{default_google_model}" if google_key else "llama-3.3-70b-versatile")
     print(f"   Model: {model_name}")
     print(f"   Temperature: {args.temperature}")
 

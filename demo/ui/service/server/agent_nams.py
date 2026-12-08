@@ -175,6 +175,8 @@ class AgentNAMSMemory:
                 confidence_cutoff=self.entity_confidence_cutoff,
             )
 
+            default_google_model = os.getenv("GOOGLE_MODEL", "gemini-3.6-flash").strip() or "gemini-3.6-flash"
+            default_nams_model = f"gemini/{default_google_model}"
             settings = MemorySettings(
                 neo4j={
                     "uri": self.uri,
@@ -183,7 +185,7 @@ class AgentNAMSMemory:
                     "database": self.database,
                 },
                 embedding=embedder,
-                llm=os.getenv("NAMS_LLM_MODEL", "gemini/gemini-3.5-flash"),
+                llm=os.getenv("NAMS_LLM_MODEL", default_nams_model),
                 extraction=ExtractionConfig(
                     extractor_type=ExtractorType.NONE,
                 ),
@@ -192,7 +194,7 @@ class AgentNAMSMemory:
             self.client = MemoryClient(settings, extractor=self.jev_extractor)
             logger.info(
                 f"✅ Memoria NAMS configurada para '{self.agent_name}' ({self.agent_id}) "
-                f"con extractor JEV System One (reemplazo GliNER) y {os.getenv('NAMS_LLM_MODEL', 'gemini/gemini-3.5-flash')}"
+                f"con extractor JEV System One (reemplazo GliNER) y {os.getenv('NAMS_LLM_MODEL', default_nams_model)}"
             )
         except Exception as e:
             logger.error(f"❌ Error al instanciar NAMS para '{self.agent_name}': {e}")
@@ -1216,7 +1218,7 @@ class AgentNAMSMemory:
         if not eval_llm:
             try:
                 sync_env_key()
-                eval_llm = create_google_llm(model="gemini-3.5-flash")
+                eval_llm = create_google_llm()
             except Exception as e:
                 logger.debug(f"Could not create Google LLM: {e}")
 
@@ -1549,7 +1551,7 @@ Responde ÚNICAMENTE en JSON válido con este formato:
         eval_llm = llm
         if not eval_llm:
             try:
-                eval_llm = create_google_llm(model="gemini-3.5-flash")
+                eval_llm = create_google_llm()
             except Exception as err:
                 logger.debug(f"Could not instantiate Gemini for learn_user_preferences: {err}")
                 return

@@ -538,7 +538,6 @@ class BeeAIHostManager(ApplicationManager):
 
         # Initialize the LangChain Google Gemini Model (con key rotativa)
         self.llm = create_google_llm(
-            model="gemini-3.5-flash",
             temperature=0.3,
             max_output_tokens=8192
         )

@@ -63,14 +63,14 @@ Este repositorio utiliza **JEV (TypeSafe AI - System One)** como motor orquestad
    - Obtén tu(s) clave(s) en [Google AI Studio](https://aistudio.google.com/).
    - Soporta una o múltiples claves (`GOOGLE_API_KEYS` separadas por coma). El sistema prioriza automáticamente la clave paga con un cooldown acelerado de 15 segundos y conmuta a las claves secundarias si se alcanzan límites de cuota (429/403).
 3. **Neo4j DB (Memoria NAMS)**:
-   - En la nube vía [Neo4j Aura](https://neo4j.com/cloud/aura/) (`neo4j+s://...`) o local mediante Docker (`bolt://localhost:7687` con auto-inicio mediante contenedor `neo4j-local`).
-4. **Groq API Key** (Opcional):
-   - Para extracción de preferencias y autoaprendizaje en segundo plano.
+   - Local mediante Docker (`bolt://localhost:7687` con auto-inicio mediante contenedor `neo4j-local`, requerido para el plugin `neosemantics` / W3C SHACL), o en la nube vía [Neo4j Aura](https://neo4j.com/cloud/aura/) (`neo4j+s://...`, sin soporte de plugins JAR personalizados como `n10s`).
+4. **Groq API Key** (Opcional / Legacy):
+   - Opcional para agentes legacy que aún usen Groq; la extracción de preferencias y autoaprendizaje en segundo plano de NAMS (`learn_user_preferences`) utiliza **Google Gemini 3.5 Flash (`gemini-3.5-flash`)** con rotación de claves.
 5. **Python 3.12+** con el gestor de paquetes ultra-rápido `uv`.
 6. **Node.js 18+** y `npm` para el frontend Next.js.
 7. **Docker**: Para ejecutar bases de datos locales (`neo4j-local` en el puerto 7687 y `qdrant-local-histo` en el puerto 6333) gestionadas de forma automática por los scripts de inicio.
 8. **Open Policy Agent (OPA CLI v1.20+)**:
-   - Binario para la gobernanza declarativa determinista y control de acceso Zero-Trust sin prompts (disponible en `~/.local/bin/opa` o en el `$PATH`).
+   - Binario para la gobernanza declarativa determinista y control de acceso por rol sin prompts (disponible en `~/.local/bin/opa` o en el `$PATH`).
 9. **Neosemantics (`n10s 5.20.0`) en Neo4j**:
    - Plugin oficial instalado en `/var/lib/neo4j/plugins/neosemantics-5.20.0.jar` dentro del contenedor `neo4j-local`, con procedimientos irrestrictos habilitados (`dbms.security.procedures.unrestricted=apoc.*,n10s.*`) para la validación ontológica W3C SHACL nativa en Cypher.
 
@@ -141,9 +141,9 @@ graph TD
     
     subgraph MemorySystem [Memoria en Grafo Neo4j y Auto-Aprendizaje]
         Neo4jClient[MemoryClient]
-        AuraDB[(Neo4j Aura Cloud DB)]
+        AuraDB[(Neo4j Local / Aura DB)]
         LocalEmbedder[SentenceTransformers Local: BAAI/bge-small-en-v1.5]
-        LearningLoop[Extractor en Segundo Plano: Groq LLM]
+        LearningLoop[Extractor en Segundo Plano: Gemini 3.5 Flash]
     end
     
     Orchestrator -->|1. Almacenar y Recuperar Contexto| Neo4jClient
@@ -311,7 +311,27 @@ google_key_rotator.set_strategy(PriorityPaidKeyStrategy())
 
 **NAMS** es un sistema avanzado de memoria cognitiva y grafo de conocimiento para agentes inteligentes basado en **Neo4j DB**, embeddings locales con **SentenceTransformers** (`BAAI/bge-small-en-v1.5` en CPU), extracción de entidades calibrada mediante **JEV System One (TypeSafe AI)** en reemplazo de GliNER (0 consumo de VRAM) y optimización recursiva offline del andamiaje mediante **Harness² (Google Research)**.
 
-En las últimas actualizaciones, NAMS ha evolucionado de una memoria genérica a un **subsistema pedagógico de alta fidelidad con aislamiento por agente, ontología formal POLE+O y control de escritura estricto**.
+En las últimas actualizaciones, NAMS ha evolucionado de una memoria genérica a un **subsistema pedagógico con aislamiento por agente (`agent_id`), ontología formal POLE+O y separación dual-rol entre ingesta canónica y sesiones de estudiante**.
+
+### Objetivos y No-Objetivos (Goals & Non-Goals)
+
+* **Objetivos**:
+  * Aislar la memoria cognitiva, entidades y falencias por agente (`physics`, `medical`, `images`) sobre una base Neo4j compartida.
+  * Separar la escritura de conocimiento canónico (`InteractionMode.PROFESSOR`) del registro transitorio de errores del estudiante (`InteractionMode.STUDENT`).
+  * Evaluar afirmaciones en dos velocidades: clasificación tipada determinista/probabilística en System One (**JEV**) + políticas deterministas (**OPA**) + réplica socrática en System Two (**Gemini 3.5 Flash**).
+* **No-Objetivos**:
+  * No provee aún autenticación criptográfica (JWT/OAuth) ni RBAC multi-tenancy por docente en el propio módulo `AgentNAMSMemory` (la identidad del actor debe validarse en la capa HTTP/gateway antes de invocar el modo `PROFESSOR`).
+  * No implementa versionado temporal de conceptos canónicos ni reevaluación automática retroactiva de `StudentDeficiency` históricos ante cambios curriculares.
+
+### Alternativas Arquitectónicas Evaluadas (Aislamiento y Persistencia Dual-Rol)
+
+| Decisión | Alternativa Elegida | Alternativa Descartada | Trade-off |
+| :--- | :--- | :--- | :--- |
+| **Aislamiento Multi-Agente** | Particionamiento lógico por propiedad (`agent_id`) y prefijo de sesión (`agent_id:session_id`) en una única DB Neo4j. | Instancias Neo4j separadas o multi-database por agente. | Menor costo operativo y compatibilidad con Neo4j Aura Free Tier; exige disciplina estricta en cada query Cypher para evitar fugas entre agentes. |
+| **Consolidación de Falencias** | Acumulación transitoria (`MisconceptionCandidate`) y promoción batch/umbralizada por similitud coseno + OPA. | Promoción inmediata en el primer error o consolidación puramente por prompt LLM. | Reduce falsos positivos pedagógicos; introduce latencia de cómputo $O(N^2)$ si crece el número de candidatos pendientes por alumno. |
+| **Ingesta Canónica** | Mutación imperativa en Python (`add_canonical_concept()` / `update_canonical_concept()`). | Pipeline declarativo versionado en Git (YAML/JSON) con diff y despliegue atómico. | Permite actualizaciones programáticas rápidas, pero carece de historial de versiones o rollback automático ante deriva curricular. |
+| **Aislamiento Canónico vs. Alumno** | Nodos `:Entity` compartidos diferenciados por la propiedad `source` (`'professor'` vs. `'student'`/`'tutor'`). | Etiqueta dedicada `:CanonicalConcept` o base de datos separada para el grafo canónico. | Simplifica consultas genéricas de `MemoryClient`, pero expone riesgo de fuga si una query sobre `:Entity` omite filtrar `e.source = 'professor'`. |
+| **Recuperación Canónica** | Búsqueda por subcadenas Cypher (`toLower(...) CONTAINS`) en `query_canonical_context()`. | Índices full-text nativos de Neo4j o búsqueda vectorial por embeddings. | Cero configuración adicional de índices, pero degrada a escaneo $O(N)$ y no tolera sinónimos ni errores tipográficos sin fallback. |
 
 ```mermaid
 graph TD
@@ -327,7 +347,7 @@ graph TD
     end
 
     subgraph ProfessorAuthority [Autoridad Docente / Canónica]
-        Professor([Docente / Admin]) -->|Define o Actualiza Verdad Canónica| CanonicalKG[KG Canónico Inmutable]
+        Professor([Docente / Admin]) -->|Define o Actualiza Verdad Canónica| CanonicalKG[KG Canónico Protegido]
         CanonicalKG -->|Solo Modo PROFESSOR| WriteKG["add_canonical_concept()<br/>update_canonical_concept()"]
         WriteKG --> POLEO[(Ontología POLE+O en Neo4j)]
     end
@@ -377,10 +397,10 @@ El agente de física incorpora una ontología formal basada en el estándar **PO
 
 Para preservar la integridad pedagógica y evitar que errores o alucinaciones del estudiante se graben como verdades ontológicas:
 
-| Modo de Interacción | Permisos sobre el KG Canónico | Tratamiento de Afirmaciones Erróneas |
+| Modo de Interacción | Permisos sobre el KG Canónico | Tratamiento de Afirmaciones y Alcance Real |
 | :--- | :--- | :--- |
-| **`InteractionMode.PROFESSOR`** | **Lectura y Escritura Completa**: Puede crear conceptos (`add_canonical_concept`), actualizar fórmulas (`update_canonical_concept`) y ajustar principios. | Genera traza de auditoría `TOUCHED` con metadatos de autoría y timestamp. |
-| **`InteractionMode.STUDENT`** | **Solo Lectura del KG Canónico**: Los intentos de escritura o mutación de conceptos canónicos son **denegados inmediatamente** (retornan `None` / `False`). | Se registran únicamente como candidatos transitorios (`MisconceptionCandidate`) en memoria a corto plazo, **sin contaminar el KG canónico**. |
+| **`InteractionMode.PROFESSOR`** | **Lectura y Escritura Canónica**: Puede crear conceptos (`add_canonical_concept`) y actualizar propiedades en sitio (`update_canonical_concept`). | Invocado desde scripts/rutas administrativas (desacoplado del orquestador de chat `beeai_host_manager.py`). Genera traza `ReasoningTrace` (`TOUCHED`); actualmente el parámetro `mode` tiene `InteractionMode.PROFESSOR` por defecto y pasa `user_id="professor"` internamente sin verificación JWT. |
+| **`InteractionMode.STUDENT`** | **Bloqueo de Mutación Canónica**: Las llamadas explícitas con `mode=STUDENT` a `add_canonical_concept()` / `update_canonical_concept()` son **denegadas** por OPA (`nams.authz`) y retornan `None` / `False`. | Los errores se registran como `MisconceptionCandidate`. *Nota de proveniencia*: `add_user_message()` y `add_assistant_message()` ejecutan `extract_entities=True` creando nodos `:Entity` con `source='student'`/`'tutor'`, y actualmente tanto `get_context()` (sin filtro `source`) como el fallback de `validate_against_kg()` pueden exponerlos como contexto de referencia (ver Sección E.2). |
 
 ---
 
@@ -408,7 +428,7 @@ flowchart LR
 
 * **Paso 1: JEV (TypeSafe AI - System One)**: Ejecuta una evaluación tipada multi-primitiva en paralelo y en milisegundos:
   * `is_correct` (`Noul`): Probabilidad continua calibrada de consistencia científica con el KG.
-  * `error_type` (`Choice`): Diagnóstico explícito del tipo de error (`CONFUSION_PARES_INTERACCION`, `CONFUSION_SISTEMA_REFERENCIA`, `CONFUSION_CAUSA_EFECTO_CINEMATICA`, `ERROR_LEYES_CONSERVACION`, `NINGUNO`).
+  * `error_type` (`Choice`): Diagnóstico explícito usando `UNIVERSAL_COGNITIVE_TAXONOMY` (`NINGUNO`, `CONFUSION_CONCEPTUAL_O_ESTRUCTURAL`, `INVERSION_CAUSA_EFECTO_O_DIRECCIONALIDAD`, `ATRIBUCION_ERRONEA_DE_PROPIEDADES`, `APLICACION_FUERA_DE_DOMINIO_O_CONDICION`, `CONTRADICCION_DE_PRINCIPIO_RECTOR`, `DISCREPANCIA_NOMENCLATURA_O_ESCALA`, `OTRO_ERROR_CONCEPTUAL`).
   * `severity` (`Score`): Calificación ordinal de gravedad conceptual (escala 1.0 a 5.0).
 * **Paso 2: NAMS en Neo4j (Memoria de Razonamiento y Auditoría)**:
   * Registra el nodo inmutable `ReasoningTrace` persistiendo `is_correct`, `error_type`, `severity` y `probability`.
@@ -421,7 +441,7 @@ flowchart LR
   {
     "is_correct": false,
     "probability": 0.03,
-    "error_type": "CONFUSION_PARES_INTERACCION",
+    "error_type": "CONFUSION_CONCEPTUAL_O_ESTRUCTURAL",
     "severity": 2.99,
     "concept": "Tercera Ley de Newton - Acción y Reacción",
     "canonical_value": "Las fuerzas de acción y reacción actúan sobre CUERPOS DISTINTOS...",
@@ -439,7 +459,7 @@ flowchart LR
 Para evitar falsos positivos provocados por simples errores tipográficos, descuidos momentáneos o lapsus aislados:
 
 1. **Captura Transitoria**: Cada error fáctico detectado se almacena como un nodo `MisconceptionCandidate` con su respectivo vector de embedding local (`BAAI/bge-small-en-v1.5`, 384 dimensiones).
-2. **Clustering Semántico**: El algoritmo analiza la similitud coseno entre los vectores de todos los candidatos del estudiante para el mismo dominio o concepto.
+2. **Clustering Semántico**: El algoritmo analiza la similitud coseno entre los vectores de todos los candidatos `pending` del estudiante dentro del mismo dominio (`agent_id`). *(Nota: actualmente no particiona previamente por `concept`, por lo que candidatos de distintos conceptos con similitud $\ge 0.82$ pueden fusionarse bajo el concepto del primer candidato del cluster).*
 3. **Criterio de Consolidación Riguroso**:
    * **Umbral de Recurrencia**: $\ge 5$ afirmaciones erróneas registradas (`DEFICIENCY_COUNT_THRESHOLD = 5`).
    * **Similitud Coseno Mínima**: $\ge 0.82$ (`DEFICIENCY_SIMILARITY_THRESHOLD = 0.82`).
@@ -492,7 +512,7 @@ flowchart TD
 
 ### 8. Extracción de Entidades con JEV System One (Reemplazo Integral de GliNER)
 
-Para la detección y extracción de entidades pedagógicas y conceptos ontológicos en la memoria NAMS, el sistema reemplaza el extractor clásico **GliNER** (*Generalist and Lightweight Model for Named Entity Recognition*) por **JEV (TypeSafe AI - System One)** a través de la clase [`JEVEntityExtractor`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/jev_service.py).
+Para la detección y extracción de entidades pedagógicas y conceptos ontológicos en la memoria NAMS, el sistema reemplaza el extractor clásico **GliNER** (*Generalist and Lightweight Model for Named Entity Recognition*) por **JEV (TypeSafe AI - System One)** a través de la clase [`JEVEntityExtractor`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/demo/ui/service/server/jev_service.py).
 
 #### 🛑 ¿Por qué se reemplazó GliNER?
 GliNER es un modelo basado en bi-encoders para extracción zero-shot de spans textuales. Aunque funciona bien en textos genéricos en inglés, en un entorno de tutoría pedagógica y con restricciones de hardware presenta tres cuellos de botella críticos:
@@ -635,7 +655,7 @@ flowchart LR
     "mode": "offline_probe_compose",
     "last_calibrated": "2026-10-30T15:00:00Z",
     "optimization_target": "misconception_f1_score",
-    "best_f1": 0.94
+    "best_f1": 0.8889
   }
 }
 ```
@@ -676,8 +696,8 @@ Para facilitar la administración del andamiaje sin necesidad de configurar argu
 ### 10. Gobernanza Determinista con OPA (Rego) y Validación Ontológica Nativa con W3C SHACL (Opción A en Neo4j)
 
 Para erradicar la fragilidad, el consumo de tokens y las posibles alucinaciones de los prompts de lenguaje natural en el control de acceso y la consolidación pedagógica, se incorporó una arquitectura desacoplada de dos capas formales:
-1. **Gobernanza Declarativa Determinista con Open Policy Agent (OPA)**: Control de acceso Zero-Trust y reglas pedagógicas codificadas en lenguaje **Rego v1** (ejecución sub-milisegundo $< 3$ ms).
-2. **Validación Ontológica Nativa W3C SHACL (Opción A en Neo4j)**: Verificación estructural directa dentro del motor Neo4j mediante el plugin **Neosemantics (`n10s`)**, garantizando que el Grafo de Conocimiento cumpla al 100% con los contratos de forma del W3C sin sobrecarga de red en Python.
+1. **Gobernanza Declarativa Determinista con Open Policy Agent (OPA)**: Reglas de autorización por rol y consolidación pedagógica codificadas en lenguaje **Rego v1** (evaluación lógica de política $< 3$ ms en Rego, sin contar el overhead de spawn de subproceso CLI cuando se invoca vía `subprocess.run`).
+2. **Validación Ontológica Nativa W3C SHACL (Opción A en Neo4j)**: Verificación estructural directa dentro del motor Neo4j auto-hospedado (`neo4j-local`) mediante el plugin **Neosemantics (`n10s`)** en modo auditoría no bloqueante (requiere alinear etiquetas `:Concept` y tipo numérico de `severity` para validación completa).
 
 ```mermaid
 flowchart TD
@@ -688,7 +708,7 @@ flowchart TD
 
     subgraph OPAGovernance ["Gobernanza Determinista OPA (Rego) - Cero Prompts"]
         direction TB
-        AuthzPolicy["nams.authz<br/>(Control de Acceso Zero-Trust)"]
+        AuthzPolicy["nams.authz<br/>(Control de Acceso por Rol)"]
         PedagogyPolicy["nams.pedagogy<br/>(Consolidación Calibrada Harness²)"]
         AuthzDecision{"¿Mutación Permitida?"}
         PromoteDecision{"¿Promover a Falencia?"}
@@ -700,7 +720,7 @@ flowchart TD
     subgraph GraphLayer ["Neo4j NAMS con Neosemantics (n10s - Opción A)"]
         direction TB
         ShortTerm["Short-Term Memory<br/>(MisconceptionCandidate: pending)"]
-        CanonicalKG["Knowledge Graph Canónico Inmutable<br/>(Concept, Principle)"]
+        CanonicalKG["Knowledge Graph Canónico Protegido<br/>(Concept, Principle)"]
         DeficiencyNode["StudentDeficiency<br/>[:HAS_DEFICIENCY] -> StudentProfile<br/>[:ABOUT_CONCEPT] -> Concept"]
         
         SHACLValidator["n10s.validation.shacl.validate()<br/>W3C SHACL Shapes en Motor Neo4j"]
@@ -711,13 +731,13 @@ flowchart TD
     
     AuthzDecision -- "Modo Professor (Autorizado)" --> CanonicalKG
     AuthzDecision -- "Modo Student (Candidato)" --> ShortTerm
-    AuthzDecision -- "Denegado (Violación Zero-Trust)" --> BlockLog["Bloqueo y Traza de Auditoría"]
+    AuthzDecision -- "Denegado (Política OPA)" --> BlockLog["Bloqueo y Traza de Auditoría"]
     
     ShortTerm --> PedagogyPolicy
     PromoteDecision -- "Sí (Ocurrencias >= 5, Sim >= 0.82, Sev >= 2.0)" --> DeficiencyNode
     DeficiencyNode --> SHACLValidator
     CanonicalKG --> SHACLValidator
-    SHACLValidator --> ComplianceResult["0 Violaciones Ontológicas (100% Conforme)"]
+    SHACLValidator --> ComplianceResult["Reporte de Auditoría SHACL (No Bloqueante)"]
 ```
 
 ---
@@ -731,16 +751,16 @@ Tradicionalmente, los sistemas de agentes dependen de prompts como: *"Determina 
 | Dimensión | Enfoque con Prompts (LLM) | Enfoque con OPA (Rego) |
 | :--- | :--- | :--- |
 | **Determinismo** | Probabilístico (sujeto a alucinaciones o variaciones) | **100% Determinista** (Evaluación lógica booleana) |
-| **Latencia** | 400 ms – 2.5 s por llamada LLM | **$< 3$ ms** (Inferencia local compilada en OPA) |
+| **Latencia** | 400 ms – 2.5 s por llamada LLM | **$< 3$ ms** evaluación Rego *(+ overhead de proceso si se usa CLI `opa eval` sin daemon HTTP)* |
 | **Costo / Tokens** | Consume cuota de tokens y límites de API (429) | **0 Tokens** (Evaluación local sin llamadas externas) |
-| **Seguridad / Vulnerabilidad**| Vulnerable a Prompt Injection / Jailbreaks | **Inmune a Prompt Injection** (Reglas Zero-Trust) |
+| **Seguridad / Vulnerabilidad**| Vulnerable a Prompt Injection / Jailbreaks | **Reglas declarativas auditables** *(requiere modo fail-closed y auth externa)* |
 | **Testabilidad** | Difícil de probar exhaustivamente (flaky tests) | **Test suite unitario formal (`opa test`, `opa eval`)** |
 | **Auditoría** | Trazas de texto no estructurado | **Decisión estructurada JSON auditable** |
 
 ##### 🛡️ Políticas Rego Implementadas
 
 1. **Control de Acceso y Doble Rol** ([`policies/nams_authz.rego`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/policies/nams_authz.rego)):
-   * **`allow_kg_mutation`**: Aplica *Zero-Trust*. Solo autoriza mutaciones si `input.mode == "professor"`, el `user_id` está provisto y no proviene de una sesión de estudiante:
+   * **`allow_kg_mutation`**: Evalúa el rol y sesión de forma determinista. Solo autoriza mutaciones si `input.mode == "professor"`, `user_id` no está vacío y `not input.is_student_session` *(Nota: actualmente `agent_nams.py` pasa `user_id="professor"` internamente desde llamadas confiables; la verificación criptográfica JWT/OAuth queda delegada al gateway HTTP)*:
      ```rego
      package nams.authz
      import rego.v1
@@ -829,39 +849,36 @@ CALL n10s.graphconfig.init({handleVocabUris: 'IGNORE', handleMultivals: 'OVERWRI
 El archivo de formas utiliza el espacio de nombres `@prefix neo: <neo4j://graph.schema#> .` para mapear los nodos de Neo4j:
 
 1. **`neo:ConceptShape`**:
-   * Target: `neo:Concept`.
-   * `neo:name`: Obligatorio (`sh:minCount 1`), tipo `xsd:string`, longitud mínima 2 caracteres.
-   * `neo:agent_id`: Obligatorio (`sh:minCount 1`).
-   * `neo:source`: Restringido estrictamente a `sh:in ( "professor" )` para blindar el KG canónico.
+   * Target: `neo:Concept` (requiere etiqueta `:Concept` en Neo4j; actualmente `add_canonical_concept()` crea nodos `:Entity` con `type='Concept'`, por lo que la shape no dispara hasta añadir la etiqueta `:Concept` o `:CanonicalConcept`).
+   * `neo:name`: Obligatorio (`sh:minCount 1`), tipo `xsd:string`.
+   * `neo:agent_id`: Obligatorio (`sh:minCount 1`), tipo `xsd:string` (aislamiento multi-agente).
+   * *Nota*: La restricción SHACL `neo:source sh:in ( "professor" )` aún no está declarada en `shapes/nams_poleo_shapes.ttl` (pendiente de endurecimiento).
 
 2. **`neo:StudentDeficiencyShape`**:
    * Target: `neo:StudentDeficiency`.
-   * `neo:student_id`: Obligatorio.
-   * `neo:concept_ref`: Obligatorio.
-   * `neo:occurrences`: Entero $\ge 1$.
-   * `neo:severity`: Restringido a `sh:in ( "alta" "media" "baja" )`.
-   * `neo:status`: Restringido a `sh:in ( "confirmed" "resolved" "in_review" )`.
+   * `neo:name`: Obligatorio (`sh:minCount 1`), tipo `xsd:string`.
+   * `neo:student_id`: Obligatorio (`sh:minCount 1`), tipo `xsd:string`.
+   * `neo:severity`: Valor numérico continuo entre `1.0` y `5.0` (`sh:minInclusive 1.0`, `sh:maxInclusive 5.0`) en el archivo `.ttl`. *(Brecha conocida: `agent_nams.py` actualmente escribe strings `"alta"`/`"media"`, lo que genera violaciones SHACL cuando existen nodos `StudentDeficiency` hasta unificar a escala numérica).*
+   * `neo:occurrences`: Entero $\ge 1$ (`sh:minInclusive 1`).
 
 3. **`neo:MisconceptionCandidateShape`**:
    * Target: `neo:MisconceptionCandidate`.
-   * `neo:student_claim`: Obligatorio.
-   * `neo:concept`: Obligatorio.
+   * `neo:id`, `neo:student_id`, `neo:concept`, `neo:student_claim`: Obligatorios (`xsd:string`).
    * `neo:status`: Restringido a `sh:in ( "pending" "consolidated" "dismissed" )`.
 
 4. **`neo:ReasoningTraceShape`**:
    * Target: `neo:ReasoningTrace`.
-   * `neo:action`: Obligatorio.
-   * `neo:timestamp`: Obligatorio.
+   * `neo:id`, `neo:action`: Obligatorios (`xsd:string`).
    * `neo:mode`: Restringido a `sh:in ( "student" "professor" )`.
 
 ##### 🔍 Ejecución y Procedimiento Cypher de Validación
-La validación se ejecuta en Cypher mediante:
+La validación se ejecuta en Cypher sobre el grafo mediante:
 ```cypher
 CALL n10s.validation.shacl.validate()
 YIELD focusNode, nodeType, shapeId, propertyShape, offendingValue, resultPath, severity, resultMessage, customMessage
 RETURN focusNode, nodeType, shapeId, propertyShape, offendingValue, resultPath, severity, resultMessage, customMessage;
 ```
-* **Estado Actual de la Base de Datos**: **0 Violaciones** detectadas (100% conforme con las formas W3C SHACL).
+* **Estado y Costo Operativo**: La validación es no bloqueante (`validate_shacl()` registra advertencias sin abortar escrituras) y `nams_shacl_validator.py` captura excepciones retornando `[]` si `n10s` no está disponible (p. ej. en Neo4j Aura). En `neo4j-local`, `n10s.validation.shacl.validate()` evalúa el grafo completo ($O(|V|+|E|)$) y detectará la discrepancia `severity` string vs. numérico cuando existan nodos `StudentDeficiency`.
 
 ##### 🔌 Módulo Validador e Integración en `AgentNAMSMemory` ([`nams_shacl_validator.py`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/demo/ui/service/server/nams_shacl_validator.py))
 * `ensure_shacl_configured_async(neo4j_client)`: Invocado automáticamente durante `ensure_connected()`. Carga de forma idempotente las shapes en Neo4j.
@@ -922,18 +939,35 @@ asyncio.run(check())
 
 | Componente | Archivo / Recurso | Propósito y Responsabilidad |
 | :--- | :--- | :--- |
-| **Extractor JEV** | [`jev_service.py`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/jev_service.py) | Reemplaza GliNER con System One (0 VRAM, probabilístico tipado). |
+| **Extractor JEV** | [`jev_service.py`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/demo/ui/service/server/jev_service.py) | Reemplaza GliNER con System One (0 VRAM, probabilístico tipado). |
 | **Configuración Calibrada** | [`config/nams_harness_config.json`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/config/nams_harness_config.json) | Hiperparámetros óptimos de andamiaje NAMS ($F_1 = 0.8889$). |
 | **Dataset Benchmark Golden**| [`data/harness_benchmarks/student_queries_benchmark.json`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/data/harness_benchmarks/student_queries_benchmark.json) | 8 casos representativos de física y medicina con ground truth. |
 | **Optimizador Harness²** | [`scripts/harness_offline_eval.py`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/scripts/harness_offline_eval.py) | Ciclo recursivo Propose $\to$ Probe $\to$ Compose offline. |
 | **Script Línea Base** | [`scripts/eval_harness_baseline.sh`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/scripts/eval_harness_baseline.sh) | Script ejecutable para auditar métricas actuales de NAMS. |
 | **Script Optimización** | [`scripts/optimize_and_apply_harness.sh`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/scripts/optimize_and_apply_harness.sh) | Script ejecutable para búsqueda de andamiaje y auto-aplicación. |
-| **Política Authz Rego** | [`policies/nams_authz.rego`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/policies/nams_authz.rego) | Control de acceso Zero-Trust para mutaciones canónicas (Doble Rol). |
+| **Política Authz Rego** | [`policies/nams_authz.rego`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/policies/nams_authz.rego) | Control de acceso declarativo para mutaciones canónicas (Doble Rol). |
 | **Política Pedagógica Rego**| [`policies/pedagogy_consolidation.rego`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/policies/pedagogy_consolidation.rego) | Reglas deterministas de consolidación sin prompts de LLM. |
 | **Servicio OPA** | [`opa_service.py`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/demo/ui/service/server/opa_service.py) | Ejecutor local del CLI OPA con fallback en memoria resiliente. |
 | **Shapes W3C SHACL** | [`shapes/nams_poleo_shapes.ttl`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/shapes/nams_poleo_shapes.ttl) | Contratos formales POLE+O para Concept, Deficiency, Candidate y Trace. |
 | **Validador SHACL Neo4j** | [`nams_shacl_validator.py`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/demo/ui/service/server/nams_shacl_validator.py) | Integrador con procedimiento nativo `n10s.validation.shacl.validate()`. |
 | **Integración en Memoria** | [`agent_nams.py`](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/demo/ui/service/server/agent_nams.py) | Orquestador central de memoria NAMS con JEV, OPA y SHACL. |
+
+---
+
+#### E. Riesgos, Límites Operativos y Mitigaciones (NAMS Dual-Rol)
+
+1. **Autenticación del Rol Docente (`PROFESSOR`), Fail-Open en OPA y Prompt Injection**:
+   * *Límite*: `add_canonical_concept()` y `update_canonical_concept()` tienen `mode=InteractionMode.PROFESSOR` por defecto y pasan `user_id="professor"` internamente sin verificar tokens JWT; además, `add_user_message(mode=InteractionMode.PROFESSOR)` etiqueta entidades extraídas como `source='professor'` sin pasar por `check_kg_mutation_allowed()` ni `record_reasoning_trace()`. Por su parte, `opa_service.py` realiza fallback *fail-open* a lógica Python si falta el binario `opa` o excede `timeout=3.0`s, y el contexto recuperado de NAMS (`preferences`, `descriptions`) se inyecta en prompts del tutor sin sanitización criptográfica.
+   * *Mitigación*: Eliminar el valor por defecto `PROFESSOR`, restringir `add_user_message()` al modo `STUDENT` (o exigir OPA + `ReasoningTrace`), hacer *fail-closed* en `allow_kg_mutation` cuando OPA no esté disponible, validar roles en la capa API/UI (`X-Role` / gateway autenticado), y aplicar `sanitize_nams_context()`.
+2. **Contaminación de Proveniencia y Fuga entre Estudiantes en `get_context()`, `query_canonical_context()` y `validate_against_kg()`**:
+   * *Límite*: Las sesiones `STUDENT` ejecutan `extract_entities=True` (incluyendo fallbacks heurísticos de `JEVEntityExtractor` si falla la API JEV, y `_tag_entities_for_message()` silencia errores). `StudentProfile`, `StudentDeficiency`, `MisconceptionCandidate` y `ReasoningTrace` comparten la etiqueta `:Entity`, y `get_context()` consulta `MATCH (e:Entity) WHERE e.agent_id = $agent_id` sin excluir esos tipos ni filtrar por `student_id` (pudiendo filtrar datos de otros estudiantes o trazas de auditoría en sesiones activas). Asimismo, `query_canonical_context()` usa `e.source = 'professor' OR e.type IN [...]`, `validate_against_kg()` hace fallback a `get_context()` etiquetándolo como `"Conocimiento Canónico del Grafo (Verdad de Referencia)"`, y `update_canonical_concept()` incluye `OR e.agent_id IS NULL`.
+   * *Mitigación*: Separar conceptos canónicos con etiqueta `:CanonicalConcept`, excluir `StudentProfile`/`StudentDeficiency`/`MisconceptionCandidate`/`ReasoningTrace` de `get_context()`, filtrar estrictamente por `e.source = 'professor'` en `query_canonical_context()` y en las secciones canónicas de `get_context()`, eliminar el fallback de `get_context()` en `validate_against_kg()` y eliminar `OR e.agent_id IS NULL`.
+3. **Deriva Semántica, Contradicciones y Mutación In-Place**:
+   * *Límite*: `add_canonical_concept()` no verifica contradicciones contra conceptos o aristas `[:REQUIRES]` existentes; `update_canonical_concept()` sobrescribe propiedades in-place (`SET e += $updates`) sin `valid_from`/`valid_to`; `MisconceptionCandidate` y `StudentDeficiency` copian strings de `canonical_value`/`description` que quedan obsoletos tras cambios curriculares; y el fallback de `query_canonical_context()` retorna `LIMIT $limit` sin orden ante falta de coincidencias.
+   * *Mitigación*: Vincular deficiencias por ID/versión de concepto, reemplazar el fallback `LIMIT` sin orden por similitud vectorial/full-text o señal explícita de contexto vacío, e introducir detección de contradicciones antes de insertar conceptos canónicos.
+4. **Techos de Escalabilidad, Bloqueo de Event Loop y Cableado Multi-Agente**:
+   * *Límite*: `beeai_host_manager.py` llama a `decide_session_continuation_sync()` (bloqueante) dentro de `async def _should_continue_active_session()`, y `_ensure_neo4j_connected()` usa `self.neo4j_memory` (por defecto `"physics"`), por lo que un fallo en `"physics"` deshabilita `get_student_context()` para `"medical"` o `"images"`. Además, `opa_service.py` ejecuta `subprocess.run()` bloqueante dentro de bucles `async`, `register_confirmed_deficiency()` ejecuta `n10s` full-DB ($O(|V|+|E|)$), `consolidate_deficiencies()` genera embeddings 1-a-1 (N+1) con clustering greedy dependiente del orden sin particionar por `concept` ni recalcular centroide ($O(N^2)$), `record_reasoning_trace()` hace match de `TOUCHED` por nombre sin acotar por `agent_id`, `ensure_shacl_configured_async()` ejecuta `dropShapes()` + `import.inline()` de forma no atómica entre instancias concurrentes, y `validate_student_response()` en `beeai_host_manager.py` no pasa `student_id`/`session_id` (ni se invoca `validate_against_kg()` dentro de `process_message()`).
+   * *Mitigación*: Pasar `active_agent` a `_ensure_neo4j_connected(active_agent)`, migrar a `decide_session_continuation_async()`, ejecutar OPA vía daemon HTTP o `asyncio.to_thread()`, correr SHACL completo en auditorías batch con lock de inicialización, acotar `TOUCHED` por `agent_id`, particionar el clustering por `concept`, indexar entidades canónicas en Neo4j y vectorizar/paginar el clustering.
 
 ---
 
@@ -997,7 +1031,7 @@ Los evaluadores se dividen en dos áreas clave:
 Cada agente cuenta con su propio script de evaluación independiente que define y ejecuta estas métricas personalizadas sobre un dataset de LangSmith:
 
 #### A. Agente Multimodal (Física)
-*   **Archivo:** [evaluate_langsmith.py](file:///run/media/dracero/DiscoMecanico/AIProjects/a2a-test-alone/samples/python/agents/multimodal/evaluate_langsmith.py)
+*   **Archivo:** [evaluate_langsmith.py](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/samples/python/agents/multimodal/evaluate_langsmith.py)
 *   **Lógica:** Inspecciona el sub-run `retriever` para extraer los textos obtenidos de los PDFs de física. Utiliza un LLM (Gemini 3.5 Flash con rotador de claves) para actuar como juez experto y puntuar la relevancia y el recall.
 *   **Ejecución:**
     ```bash
@@ -1006,7 +1040,7 @@ Cada agente cuenta con su propio script de evaluación independiente que define 
     ```
 
 #### B. Agente Médico (Asistente de Imágenes Médicas)
-*   **Archivo:** [evaluate_langsmith.py](file:///run/media/dracero/DiscoMecanico/AIProjects/a2a-test-alone/samples/python/agents/medical_Images/evaluate_langsmith.py)
+*   **Archivo:** [evaluate_langsmith.py](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/samples/python/agents/medical_Images/evaluate_langsmith.py)
 *   **Lógica:** Extrae las figuras y descripciones clínicas recuperadas del RAG dual en dos etapas (`buscar_muvera_2stage`). Califica si el contexto de patología recuperado es útil y suficiente para orientar el diagnóstico de referencia.
 *   **Ejecución:**
     ```bash
@@ -1022,7 +1056,7 @@ Hemos implementado un revisor de código automatizado basado en **Gemini 3.5 Fla
 
 ### Componentes Clave
 
-1. **Directrices de Desarrollo ([.agents/AGENTS.md](file:///run/media/dracero/DiscoMecanico/AIProjects/a2a-test-alone/.agents/AGENTS.md))**:
+1. **Directrices de Desarrollo ([.agents/AGENTS.md](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/.agents/AGENTS.md))**:
    Define las reglas específicas que el agente de revisión (y otros agentes de desarrollo) debe validar:
    - **Principios Generales**: Claridad, respuestas accionables, seguridad de credenciales y secretos.
    - **Python y SDK de A2A**: Tipado estricto, uso correcto del protocolo A2A y manejo robusto de excepciones.
@@ -1030,13 +1064,13 @@ Hemos implementado un revisor de código automatizado basado en **Gemini 3.5 Fla
    - **Frontend & Next.js/TypeScript**: Evitar el tipo `any`, diseño premium y responsivo, optimización de renderizados.
    - **Complejidad y Optimización de BD**: Optimización de consultas Neo4j/Qdrant, evitar problemas de N+1 y optimización algorítmica.
 
-2. **Script de Revisión ([scripts/review_pr.py](file:///run/media/dracero/DiscoMecanico/AIProjects/a2a-test-alone/scripts/review_pr.py))**:
+2. **Script de Revisión ([scripts/review_pr.py](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/scripts/review_pr.py))**:
    - Obtiene el diff del PR directamente de la API de GitHub (con mecanismos de reintento para evitar errores HTTP 406 Not Acceptable).
    - Lee las reglas definidas en `AGENTS.md`.
    - Llama a la API de **Gemini** (usa `gemini-3.5-flash` con el nuevo SDK `google-genai` o el SDK `google-generativeai`, soportando rotación de claves ante cuotas excedidas).
    - Envía el análisis como un comentario automatizado formateado en Markdown directamente en la discusión del PR.
 
-3. **Workflow de GitHub Actions ([.github/workflows/ai-review.yml](file:///run/media/dracero/DiscoMecanico/AIProjects/a2a-test-alone/.github/workflows/ai-review.yml))**:
+3. **Workflow de GitHub Actions ([.github/workflows/ai-review.yml](file:///run/media/dracero/DiscoMecanico1/AIProjects/a2a-test-alone/.github/workflows/ai-review.yml))**:
    - Automatiza la ejecución en GitHub ante eventos de Pull Request (`opened`, `synchronize`, `reopened`).
    - Requiere la configuración de secretos: `GEMINI_API_KEY` (o `GOOGLE_API_KEY`) y el token implícito `GITHUB_TOKEN`.
 
@@ -1116,5 +1150,3 @@ Important: The sample code provided is for demonstration purposes and illustrate
 All data received from an external agent—including but not limited to its AgentCard, messages, artifacts, and task statuses—should be handled as untrusted input. For example, a malicious agent could provide an AgentCard containing crafted data in its fields (e.g., description, name, skills.description). If this data is used without sanitization to construct prompts for a Large Language Model (LLM), it could expose your application to prompt injection attacks. Failure to properly validate and sanitize this data before use can introduce security vulnerabilities into your application.
 
 Developers are responsible for implementing appropriate security measures, such as input validation and secure handling of credentials to protect their systems and users.
-
-Recordar los .env en el root de cada directorio

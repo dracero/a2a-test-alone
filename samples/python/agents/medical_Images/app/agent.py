@@ -248,7 +248,7 @@ class ExtractorOntologia:
             return
         self._current_key = resolved_key
         self._gemini_client = GoogleGenAIClient.Client(api_key=resolved_key)
-        self.model = "gemini-3.5-flash"
+        self.model = os.getenv("GOOGLE_MODEL", "gemini-3.6-flash").strip() or "gemini-3.6-flash"
 
     @staticmethod
     def extraer_caption_imagen(page_fitz, img_bbox, texto_pagina_completo: str) -> str:
@@ -1566,7 +1566,7 @@ class SistemaRAGColPaliPuro:
                 if es_retryable and intento < intentos - 1:
                     is_503 = any(code in err_str.lower() for code in ["503", "unavailable", "high demand", "overloaded"])
                     is_exhausted = any(k in err_str.lower() for k in ["quota", "resource_exhausted", "resourceexhausted", "credits are depleted", "429"])
-                    target_model = "gemini-3.5-flash"
+                    target_model = os.getenv("GOOGLE_MODEL", "gemini-3.6-flash").strip() or "gemini-3.6-flash"
                     if is_503:
                         print(f"🔄 [503 High Demand] Reintentando LLM en modelo '{target_model}' con rotación...")
                     
@@ -1610,7 +1610,6 @@ class SistemaRAGColPaliPuro:
 
         # LLM (con key rotativa)
         self.llm = create_google_llm(
-            model="gemini-3.5-flash",
             temperature=0,
             max_output_tokens=8192
         )

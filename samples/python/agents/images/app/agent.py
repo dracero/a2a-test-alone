@@ -281,13 +281,14 @@ class ImageGenerationAgent:
         if LANGSMITH_ENABLED:
             logger.info(f"📊 LangSmith monitoring enabled - Project: {os.getenv('LANGCHAIN_PROJECT')}")
         
-        # Usar Google Gemini 3.5 para el razonamiento del agente
+        # Usar Google Gemini configurado para el razonamiento del agente
         from crewai import LLM as CrewAILLM
         google_key = google_key_rotator.get_key()
+        google_model = os.getenv('GOOGLE_MODEL', 'gemini-3.6-flash').strip() or 'gemini-3.6-flash'
         os.environ['GEMINI_API_KEY'] = google_key
         os.environ['GOOGLE_API_KEY'] = google_key
         self.model = CrewAILLM(
-            model='gemini/gemini-3.5-flash',
+            model=f'gemini/{google_model}',
             api_key=google_key,
         )
 
